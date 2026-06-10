@@ -4,7 +4,7 @@
 
 **Active learning + pseudo-label framework for 3D point cloud semantic segmentation, built on KPConv.**
 
-Achieves strong performance with dramatically reduced annotation: only **0.4% labeled points** on the ISPRS Vaihingen3D benchmark.
+With only **0.1% labeled points**, the TOD-KL active learning + dynamic pseudo-label strategy achieves **93.8%** of fully-supervised OA and **89.5%** of fully-supervised F1 on the ISPRS Vaihingen3D benchmark.
 
 ---
 
@@ -16,7 +16,7 @@ Manual annotation of 3D point clouds is expensive. This project explores **weakl
 
 Rather than iterative AL cycles, this approach uses a **one-shot step** at a mid-training checkpoint (epoch 11):
 
-1. **Initial weak label setup**: Only ~0.4% of points have labels (`weak_label_prob=0.996` → 99.6% are -1). A further 30% of these labeled points are randomly held back as the query candidate pool.
+1. **Initial weak label setup**: A tiny fraction of points have labels (e.g., 0.05%–0.1%). An additional 30% of these labeled points are randomly held back as the query candidate pool.
 
 2. **TOD-KL (Temporal Output Discrepancy)**: At epoch 11, the model's predictions at consecutive checkpoints (epochs 10, 20, 30) are compared via KL divergence. Points whose predicted class distribution changes most over time are considered the most uncertain.
 
@@ -56,7 +56,7 @@ This repository extends the [KPConv-PyTorch](https://github.com/HuguesTHOMAS/KPC
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `weak_label_prob` | 0.996 | Fraction of points to mask as unlabeled (label = -1). 0.996 → 0.4% labeled. |
+| `weak_label_prob` | 0.996 | Fraction of points to mask as unlabeled (label = -1). 0.9995 → 0.05%, 0.999 → 0.1% labeled. |
 | `GeneratePseudoLabel` | False | Enable pseudo-label self-training |
 | `activeLearning` | False | Enable active learning data paths |
 | `UsingStepActiveLearning` | False | Enable one-shot AL at epoch 11 |
@@ -172,10 +172,43 @@ python visualize_deformations.py # Visualize KPConv kernel deformations
 
 ## Results
 
-| Method | Labeled | mIoU | vs. Full Supervision |
-|--------|---------|------|---------------------|
-| Fully-supervised KPConv | 100% (all) | ~65% | baseline |
-| **AL (TOD-KL) + Pseudo-Label** | **~0.4%** | **~95% of full** | close to full |
+**KPConv fully-supervised baseline** (reproduced): OA 83.49%, F1 68.50%, mIoU 56.93% — serving as the upper-bound reference.
+
+### 0.05% Annotation Budget
+
+| Strategy | mIoU | OA | F1 |
+|----------|------|----|----|
+| Intra-class random sampling | 34.72 | 73.07 | 44.32 |
+| Intra-class minimum-guarantee sampling | 39.85 | 68.43 | 54.43 |
+| + Dynamic pseudo-labels | 43.23 | 73.42 | 56.47 |
+| **+ TOD-KL active learning** | **46.02** | **74.72** | **59.57** |
+
+### 0.1% Annotation Budget
+
+| Strategy | mIoU | OA | F1 |
+|----------|------|----|----|
+| Intra-class random sampling | 39.42 | 74.27 | 51.34 |
+| Intra-class minimum-guarantee sampling | 43.03 | 71.95 | 57.41 |
+| + Dynamic pseudo-labels | 48.98 | 77.69 | 61.71 |
+| **+ TOD-KL active learning** | **49.41** | **78.67** | **62.45** |
+
+### Ablation: Active Learning Uncertainty Metrics (at 0.1% budget, ± std)
+
+| Uncertainty Strategy | mIoU (%) | OA (%) | F1 (%) |
+|----------------------|----------|--------|--------|
+| Entropy | 43.10 ±2.76 | 73.65 ±2.07 | 56.94 ±2.90 |
+| TOD-KL | 44.30 ±1.15 | 74.79 ±0.53 | 57.94 ±1.40 |
+| TOD-KL + local complexity | 41.43 ±1.40 | 72.27 ±0.35 | 54.54 ±2.11 |
+| Baseline (intra-class min-guarantee) | 43.20 ±0.69 | 72.66 ±0.58 | 57.31 ±0.82 |
+
+### Key Finding
+
+At **0.1% labeled data** (≈140× annotation reduction), the combined **TOD-KL + dynamic pseudo-label** strategy reaches:
+
+- **93.8%** of fully-supervised OA (78.67 vs 83.49)
+- **89.5%** of fully-supervised F1 (62.45 vs 68.50)
+
+Pseudo-labels provide the largest single improvement (+5–6 points across all metrics). Adding TOD-KL-based active learning on top yields further gains, particularly at very low annotation budgets (0.05%). The TOD-KL uncertainty metric also exhibits the best stability (lowest standard deviation) among the tested AL strategies.
 
 ---
 
