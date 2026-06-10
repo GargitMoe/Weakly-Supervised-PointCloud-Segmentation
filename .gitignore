@@ -1,0 +1,30 @@
+**/build
+**/desktop.ini
+**/.ipynb_checkpoints
+
+/results
+/test
+/logs
+/docker_scripts
+/kernels/dispositions
+
+core
+
+# VSCode related
+*.code-workspace
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+
+# C extensions
+*.so
+
+# Model checkpoints
+*.pth
+*.ckpt
+
+# Datasets (download separately)
+datasets/ISPRS/
+datasets/S3DIS/
+datasets/SemanticKitti/
