@@ -18,11 +18,9 @@ Rather than iterative AL cycles, this approach uses a **one-shot step** at a mid
 
 1. **Initial weak label setup**: A tiny fraction of points have labels (e.g., 0.05%–0.1%). An additional 30% of these labeled points are randomly held back as the query candidate pool.
 
-2. **TOD-KL (Temporal Output Discrepancy)**: At epoch 11, the model's predictions at consecutive checkpoints (epochs 10, 20, 30) are compared via KL divergence. Points whose predicted class distribution changes most over time are considered the most uncertain.
+2. **TOD-KL (Temporal Output Discrepancy)**: At epoch 11, the model's predictions at previous checkpoints (epochs 10, 20, 30) are compared via KL divergence. Points whose predicted class distribution changes most over time are considered the most uncertain.
 
-3. **Complexity fusion**: TOD-KL uncertainty is combined with a pre-computed point cloud complexity score at a 0.7:0.3 ratio, yielding a final per-point uncertainty score.
-
-4. **Label selection**: The most uncertain candidate points are selected for annotation, with per-class balancing (min 10 points per class) and FPS-based diversity (in the FPS trainer variant).
+3. **Label selection**: The most uncertain candidate points are selected for annotation, with per-class balancing (min 10 points per class) and FPS-based diversity (in the FPS trainer variant).
 
 ### 2. Pseudo-Label Self-Training
 
