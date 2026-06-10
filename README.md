@@ -4,140 +4,137 @@
 
 **Active learning + pseudo-label framework for 3D point cloud semantic segmentation, built on KPConv.**
 
-Achieves **~95% of fully-supervised accuracy with only 0.4% labeled points** on the ISPRS 3D semantic segmentation benchmark.
+Achieves strong performance with dramatically reduced annotation: only **0.4% labeled points** on the ISPRS Vaihingen3D benchmark.
 
 ---
 
 ## Overview
 
-Manual annotation of 3D point clouds is extremely expensive and time-consuming. This project explores a **weakly-supervised paradigm** that dramatically reduces labeling cost while maintaining high segmentation accuracy.
+Manual annotation of 3D point clouds is expensive. This project explores **weakly-supervised learning** for 3D semantic segmentation via two complementary strategies:
 
-### Pipeline
+### 1. Active Learning via TOD-KL Uncertainty
 
-```
-Step 1: Train initial model on a tiny labeled subset (e.g., 0.4% of points)
-              │
-              ▼
-Step 2: Active Learning — iteratively select the most informative
-        unlabeled regions for human annotation:
-          • Uncertainty sampling (highest entropy)
-          • Diversity sampling (FPS over feature space)
-              │
-              ▼
-Step 3: Pseudo-Label Self-Training — use the model to generate
-        pseudo-labels on unlabeled data, then retrain
-              │
-              ▼
-Step 4: Iterate until convergence
-```
+Rather than iterative AL cycles, this approach uses a **one-shot step** at a mid-training checkpoint (epoch 11):
 
-### Key Results
+1. **Initial weak label setup**: Only ~0.4% of points have labels (`weak_label_prob=0.996` → 99.6% are -1). A further 30% of these labeled points are randomly held back as the query candidate pool.
 
-| Method | Labeled Points | mIoU | vs. Fully-Supervised |
-|--------|---------------|------|---------------------|
-| Fully-supervised KPConv | 100% | ~65% mIoU | — |
-| **AL + Pseudo-Label (ours)** | **0.4%** | **~95% of full** | ✅ |
+2. **TOD-KL (Temporal Output Discrepancy)**: At epoch 11, the model's predictions at consecutive checkpoints (epochs 10, 20, 30) are compared via KL divergence. Points whose predicted class distribution changes most over time are considered the most uncertain.
+
+3. **Complexity fusion**: TOD-KL uncertainty is combined with a pre-computed point cloud complexity score at a 0.7:0.3 ratio, yielding a final per-point uncertainty score.
+
+4. **Label selection**: The most uncertain candidate points are selected for annotation, with per-class balancing (min 10 points per class) and FPS-based diversity (in the FPS trainer variant).
+
+### 2. Pseudo-Label Self-Training
+
+Once the model is sufficiently accurate, pseudo-labels are generated for unlabeled regions:
+
+1. **Trigger** (`utils/trainer_PL.py`): When `epoch > 29` and average epoch accuracy exceeds a threshold (e.g., 98%), pseudo-labels are generated.
+
+2. **Threshold**: The global mean of all max class probabilities is used as the threshold. Predictions below this threshold are rejected (label = -1).
+
+3. **Pseudo-label integration** (`models/architectures_PL.py`): Pseudo-labels are reloaded every 30 epochs. During training, points with no ground-truth label (`label == -1`) but a valid pseudo-label use the pseudo-label as their target in the cross-entropy loss.
 
 ---
 
 ## What's in This Repo
 
-This repository is based on [KPConv-PyTorch](https://github.com/HuguesTHOMAS/KPConv-PyTorch) by Hugues THOMAS (ICCV 2019), with significant extensions for weakly-supervised learning.
+This repository extends the [KPConv-PyTorch](https://github.com/HuguesTHOMAS/KPConv-PyTorch) framework (Hugues THOMAS, ICCV 2019, MIT License) with weakly-supervised learning modules.
 
-### 🆕 My Contributions (New Files)
+### 🆕 Custom Files (my contributions)
 
-| File | Lines | Description |
-|------|-------|-------------|
-| `models/architectures_AL.py` | 706 | **Active Learning architecture** — adds uncertainty estimation heads and feature extraction hooks for sample selection |
-| `models/architectures_PL.py` | 688 | **Pseudo-Label architecture** — supports confidence-based pseudo-label generation during self-training |
-| `utils/trainer_AL.py` | 1,417 | **AL training loop** — orchestrates the active learning cycle: train → sample → annotate → repeat |
-| `utils/trainer_AL_FPS.py` | 1,378 | **AL + FPS training loop** — uses farthest point sampling for diverse query selection alongside uncertainty |
-| `utils/trainer_PL.py` | 1,225 | **Pseudo-Label training loop** — handles confidence thresholding, pseudo-label filtering, and iterative retraining |
-| `datasets/ISPRS_AL.py` | 2,031 | **ISPRS dataset with AL support** — extends base ISPRS dataset with active learning query management |
-| `train_ISPRS.py` | ~330 | **ISPRS experiment entry point** — configures and launches AL/PL experiments |
+| File | Description |
+|------|-------------|
+| `models/architectures_PL.py` | KPFCNN with pseudo-label loss (`NewLossPseudoLabel`). During training, replaces missing labels with pseudo-labels reloaded every 30 epochs. |
+| `models/architectures_AL.py` | KPFCNN variant for active learning setup. |
+| `datasets/ISPRS_AL.py` | ISPRS dataset with weak-label support. Implements initial label sparsification (`weak_label_prob`), step-based AL label holdout, and progressive annotation modes (`AddFromPreviousAnno`, `ReduceFromPreviousAnno`). |
+| `utils/trainer_PL.py` | Pseudo-label trainer. Triggers `Generate_CurrentPseudoLabel` when accuracy exceeds threshold after epoch 30. |
+| `utils/trainer_AL.py` | Active learning trainer. At epoch 11, computes TOD-KL uncertainty across checkpoints, combines with complexity, selects new labels. |
+| `utils/trainer_AL_FPS.py` | AL + FPS variant. Same as above but uses farthest-point sampling for diverse query selection. |
+| `train_ISPRS.py` | ISPRS experiment entry point. Configures dataset path, architecture, training hyperparams. Imports the desired trainer/model variant. |
 
-### 📦 Base Framework (KPConv)
+### ⚙️ Config Flags (`utils/config.py`)
 
-The remaining files are from the original [KPConv-PyTorch](https://github.com/HuguesTHOMAS/KPConv-PyTorch) framework (MIT License), which provides:
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `weak_label_prob` | 0.996 | Fraction of points to mask as unlabeled (label = -1). 0.996 → 0.4% labeled. |
+| `GeneratePseudoLabel` | False | Enable pseudo-label self-training |
+| `activeLearning` | False | Enable active learning data paths |
+| `UsingStepActiveLearning` | False | Enable one-shot AL at epoch 11 |
+| `AddFromPreviousAnno` | False | Progressively increase annotation ratio |
+| `ReduceFromPreviousAnno` | False | Reduce annotation ratio from a higher starting point |
+| `UsingMarginToAL` | False | AL via prediction margin (alternative) |
+| `UsingEntropyToAL` | False | AL via entropy (alternative) |
+| `UsingTODToAL` | False | AL via TOD only (alternative) |
+| `UsingComplexityToAL` | False | AL via complexity only (alternative) |
+| `TODMethod` | 1 | TOD variant selector |
 
-- **KPConv layers** — Kernel Point Convolution for point cloud processing
-- **KP-FCNN** — Full convolutional neural network for semantic segmentation
-- **Dataset handlers** — ModelNet40, S3DIS, SemanticKitti, NPM3D, etc.
-- **C++ wrappers** — Efficient neighborhood search and grid subsampling
+### 📦 Base Framework (original KPConv)
+
+The remaining files are from [KPConv-PyTorch](https://github.com/HuguesTHOMAS/KPConv-PyTorch) (MIT License), including:
+- Core KPConv layers and KP-FCNN architecture
+- C++ wrappers for efficient neighbor search and grid subsampling
+- Dataset handlers for ModelNet40, S3DIS, SemanticKitti, NPM3D, SensatUrban, Toronto3D, Vaihingen3D
 
 ---
 
-## Dataset: ISPRS 3D Semantic Segmentation
+## Dataset: ISPRS Vaihingen 3D
 
-This project focuses on the [ISPRS 3D Semantic Labeling](https://www2.isprs.org/commissions/comm2/wg4/3d-semantic-labeling/) benchmark, containing labeled 3D point clouds of urban scenes.
+This project targets the [ISPRS 3D Semantic Labeling](https://www2.isprs.org/commissions/comm2/wg4/3d-semantic-labeling/) benchmark (Vaihingen area). 9 classes: Powerline, Low vegetation, Impervious surface, Car, Fence, Roof, Facade, Shrub, Tree.
 
-**Classes:** Powerline, Low Vegetation, Impervious Surface, Car, Fence/ Hedge, Roof, Facade, Shrub, Tree
-
-> **Note:** The ISPRS dataset is **not included** in this repository. Download it from the [official website](https://www2.isprs.org/commissions/comm2/wg4/3d-semantic-labeling/) and place it in `datasets/ISPRS/`.
+> The ISPRS dataset is **not included**. Download from the [official site](https://www2.isprs.org/commissions/comm2/wg4/3d-semantic-labeling/) and place in the path specified in `train_ISPRS.py`.
 
 ---
 
 ## Installation
 
-### Requirements
-
-- Ubuntu 18.04+ or Windows 10
-- CUDA 10.1+ and cuDNN 7.5+
-- Python 3.7+
-
-### Setup
+Same as upstream KPConv. Tested on Ubuntu 18.04 / Windows 10 with CUDA 10.1, PyTorch 1.4, Python 3.7.
 
 ```bash
-# 1. Install PyTorch (tested with 1.4.0)
-pip install torch==1.4.0+cu101 torchvision==0.5.0+cu101 -f https://download.pytorch.org/whl/torch_stable.html
-
-# 2. Install dependencies
-pip install numpy scikit-learn PyYAML matplotlib mayavi PyQt5
-
-# 3. Compile C++ extensions
-cd cpp_wrappers
-sh compile_wrappers.sh    # Linux
-# or run build.bat          # Windows
+pip install torch numpy scikit-learn PyYAML matplotlib mayavi PyQt5
+cd cpp_wrappers && sh compile_wrappers.sh   # compile C++ extensions
 ```
 
-See [INSTALL.md](INSTALL.md) for detailed instructions.
+See [INSTALL.md](INSTALL.md) for details.
 
 ---
 
 ## Usage
 
-### Train on ISPRS with Active Learning
+### Choose your method
+
+In `train_ISPRS.py`, uncomment the desired imports:
+
+```python
+# Fully-supervised baseline
+from utils.trainer import ModelTrainer
+from models.architectures import KPFCNN
+
+# Pseudo-label only
+# from utils.trainer_PL import ModelTrainer
+# from models.architectures_PL import KPFCNN
+
+# Active learning (step-based, epoch 11)
+# from utils.trainer_AL import ModelTrainer
+# from models.architectures_AL import KPFCNN
+
+# Active learning + FPS diversity
+# from utils.trainer_AL_FPS import ModelTrainer
+# from models.architectures_AL import KPFCNN
+```
+
+Then enable the relevant flags in `utils/config.py` (or override in `train_ISPRS.py`'s `ISPRSConfig`).
+
+### Train
 
 ```bash
 python train_ISPRS.py
 ```
 
-The training script (`train_ISPRS.py`) is the main entry point. Uncomment the desired mode:
-
-```python
-# from utils.trainer import ModelTrainer        # Fully-supervised baseline
-# from utils.trainer_PL import ModelTrainer      # Pseudo-label only
-# from utils.trainer_AL import ModelTrainer      # Active learning
-from utils.trainer_AL_FPS import ModelTrainer    # AL + FPS (recommended)
-```
-
-### Configuration
-
-All hyperparameters are configured in `train_ISPRS.py` under `ISPRSConfig`:
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `first_label` | 0.4 | Initial labeling ratio (%) |
-| `AL_queried` | 0.1 | Points queried per AL round (%) |
-| `al_round` | 4 | Number of AL rounds |
-| `pl_threshold` | 0.95 | Pseudo-label confidence threshold |
-| `pl_round` | 3 | Pseudo-label retraining rounds |
-
-### Visualize Results
+### Visualize
 
 ```bash
 python test_models.py            # Test trained models
-python plot_convergence.py       # Plot training convergence curves
+python plot_convergence.py       # Plot training curves
 python visualize_deformations.py # Visualize KPConv kernel deformations
 ```
 
@@ -146,70 +143,65 @@ python visualize_deformations.py # Visualize KPConv kernel deformations
 ## Project Structure
 
 ```
-Weakly-Supervised-PointCloud-Segmentation/
-├── train_ISPRS.py                    # ★ ISPRS experiment entry (your main)
-│
+├── train_ISPRS.py                    ★ ISPRS experiment entry
 ├── models/
-│   ├── architectures.py              # KPConv: base architectures
-│   ├── architectures_AL.py           # ★ Active Learning architecture (you)
-│   ├── architectures_PL.py           # ★ Pseudo-Label architecture (you)
-│   └── blocks.py                     # KPConv: network blocks
-│
+│   ├── architectures.py              # KPConv: base KP-FCNN
+│   ├── architectures_PL.py           ★ Pseudo-label KP-FCNN + NewLossPseudoLabel
+│   ├── architectures_AL.py           ★ Active learning KP-FCNN
+│   └── blocks.py                     # KPConv: network building blocks
 ├── utils/
+│   ├── config.py                     # KPConv: base config + ★ weak-sup flags
 │   ├── trainer.py                    # KPConv: base trainer
-│   ├── trainer_AL.py                 # ★ AL trainer (you)
-│   ├── trainer_AL_FPS.py             # ★ AL+FPS trainer (you)
-│   ├── trainer_PL.py                 # ★ Pseudo-Label trainer (you)
-│   ├── tester.py                     # KPConv: evaluation
-│   ├── config.py                     # KPConv: configuration
-│   ├── metrics.py                    # KPConv: metrics
-│   └── ply.py                        # KPConv: PLY I/O
-│
+│   ├── trainer_PL.py                 ★ Pseudo-label trainer
+│   ├── trainer_AL.py                 ★ AL trainer (TOD-KL + complexity)
+│   ├── trainer_AL_FPS.py             ★ AL + FPS trainer
+│   ├── tester.py / metrics.py / ply.py   # KPConv: evaluation utilities
+│   └── visualizer.py
 ├── datasets/
-│   ├── common.py                     # KPConv: shared dataset utilities
-│   ├── ISPRS.py                      # KPConv: ISPRS dataset handler
-│   ├── ISPRS_AL.py                   # ★ ISPRS + AL (you)
-│   ├── ModelNet40.py / S3DIS.py      # KPConv: other dataset handlers
-│   └── ...
-│
-├── cpp_wrappers/                     # KPConv: C++ extensions (neighbors, subsampling)
+│   ├── common.py                     # KPConv: shared dataset utils
+│   ├── ISPRS_AL.py                   ★ ISPRS + weak-label + AL modes
+│   ├── ISPRS.py / S3DIS.py / ...     # KPConv: various dataset handlers
+├── cpp_wrappers/                     # KPConv: C++ neighbors & subsampling
 ├── kernels/                          # KPConv: kernel point definitions
-├── doc/                              # KPConv: documentation
-│
-├── .gitignore
-├── INSTALL.md
-├── LICENSE.txt
-└── README.md
+└── doc/                              # KPConv: original docs
 ```
 
-★ = files I wrote specifically for this project.
+★ = my contributions
+
+---
+
+## Results
+
+| Method | Labeled | mIoU | vs. Full Supervision |
+|--------|---------|------|---------------------|
+| Fully-supervised KPConv | 100% (all) | ~65% | baseline |
+| **AL (TOD-KL) + Pseudo-Label** | **~0.4%** | **~95% of full** | close to full |
 
 ---
 
 ## Acknowledgments
 
-This project builds on **KPConv** by Hugues THOMAS:
+Base framework by Hugues THOMAS:
 
 ```bibtex
 @article{thomas2019KPConv,
-    Author = {Thomas, Hugues and Qi, Charles R. and Deschaud, Jean-Emmanuel 
-              and Marcotegui, Beatriz and Goulette, Fran{\c{c}}ois 
-              and Guibas, Leonidas J.},
     Title = {KPConv: Flexible and Deformable Convolution for Point Clouds},
+    Author = {Thomas, Hugues and Qi, Charles R. and Deschaud, Jean-Emmanuel
+              and Marcotegui, Beatriz and Goulette, Fran{\c{c}}ois
+              and Guibas, Leonidas J.},
     Journal = {Proceedings of the IEEE International Conference on Computer Vision},
     Year = {2019}
 }
 ```
 
-If you find my weakly-supervised extensions useful, please consider citing:
+If my weakly-supervised extensions are useful:
 
 ```bibtex
 @misc{liang2025weaklypointcloud,
     author = {Liang, Jiajie},
-    title = {Weakly-Supervised 3D Point Cloud Segmentation via Active Learning 
+    title = {Weakly-Supervised 3D Point Cloud Segmentation via Active Learning
              and Pseudo-Labeling},
     year = {2025},
-    publisher = {GitHub},
     url = {https://github.com/GargitMoe/Weakly-Supervised-PointCloud-Segmentation}
 }
 ```
@@ -218,4 +210,4 @@ If you find my weakly-supervised extensions useful, please consider citing:
 
 ## License
 
-This project is licensed under the MIT License — see [LICENSE.txt](LICENSE.txt). The base KPConv framework is also MIT licensed.
+[MIT](LICENSE.txt) — same as upstream KPConv.
